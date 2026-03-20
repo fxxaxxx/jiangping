@@ -1,11 +1,165 @@
 {% extends 'base.html' %}
 {% block title %}采购管理 - 采购管理系统{% endblock %}
+
 {% block content %}
-<h2>采购管理</h2>
-<p class="text-muted">查看和管理所有采购订单。</p>
-<div class="card">
+<div class="d-flex justify-content-between align-items-center mb-3">
+    <h2 class="mb-0"><i class="bi bi-cart me-2"></i>采购管理</h2>
+    <a href="{{ url_for('export.export_excel') }}?{{ request.query_string.decode() }}"
+       id="btn-export" class="btn btn-success">
+        <i class="bi bi-file-earmark-excel me-1"></i>导出 Excel
+    </a>
+</div>
+
+<!-- Filter card -->
+<div class="card mb-3">
     <div class="card-body">
-        <p class="text-center text-muted py-4">采购列表功能即将上线，敬请期待。</p>
+        <div class="row g-2 align-items-end">
+            <div class="col-md-3">
+                <label class="form-label mb-1">供应商</label>
+                <select id="filter-supplier" class="form-select form-select-sm">
+                    <option value="">全部供应商</option>
+                    {% for s in suppliers %}
+                    <option value="{{ s.id }}">{{ s.short_name or s.name }}</option>
+                    {% endfor %}
+                </select>
+            </div>
+            <div class="col-md-2">
+                <label class="form-label mb-1">日期从</label>
+                <input type="date" id="filter-date-from" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-2">
+                <label class="form-label mb-1">日期至</label>
+                <input type="date" id="filter-date-to" class="form-control form-control-sm">
+            </div>
+            <div class="col-md-3">
+                <label class="form-label mb-1">采购单号</label>
+                <input type="text" id="filter-po-no" class="form-control form-control-sm" placeholder="输入单号搜索...">
+            </div>
+            <div class="col-md-2">
+                <button id="btn-query" class="btn btn-primary btn-sm w-100">
+                    <i class="bi bi-search me-1"></i>查询
+                </button>
+            </div>
+        </div>
     </div>
 </div>
+
+<!-- DataTable -->
+<div class="card">
+    <div class="card-body p-0">
+        <table id="purchases-table" class="table table-hover table-striped mb-0 w-100">
+            <thead class="table-dark">
+                <tr>
+                    <th>采购单号</th>
+                    <th>日期</th>
+                    <th>供应商</th>
+                    <th>金额 (RMB)</th>
+                    <th>交货期</th>
+                    <th>明细数</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody></tbody>
+        </table>
+    </div>
+</div>
+
+<!-- Delete confirmation modal -->
+<div class="modal fade" id="deleteModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title">确认删除</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                确定要删除采购单 <strong id="delete-po-no"></strong> 吗？此操作不可撤销。
+            </div>
+            <div class="modal-footer">
+                <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+                <form id="delete-form" method="POST">
+                    <button type="submit" class="btn btn-danger">确认删除</button>
+                </form>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
+
+{% block extra_js %}
+<script>
+var table;
+
+function getFilterParams() {
+    return {
+        supplier_id: $('#filter-supplier').val(),
+        date_from:   $('#filter-date-from').val(),
+        date_to:     $('#filter-date-to').val(),
+        po_no:       $('#filter-po-no').val()
+    };
+}
+
+function buildQueryString(params) {
+    return Object.entries(params)
+        .filter(function(e) { return e[1]; })
+        .map(function(e) { return encodeURIComponent(e[0]) + '=' + encodeURIComponent(e[1]); })
+        .join('&');
+}
+
+$(document).ready(function () {
+    table = $('#purchases-table').DataTable({
+        ajax: {
+            url: '{{ url_for("purchase.api_list") }}',
+            data: function () { return getFilterParams(); },
+            dataSrc: 'data'
+        },
+        columns: [
+            { data: 'po_no' },
+            { data: 'po_date' },
+            { data: 'supplier' },
+            {
+                data: 'total_amount',
+                render: function (d) {
+                    return d.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+                },
+                className: 'text-end'
+            },
+            { data: 'delivery_date' },
+            { data: 'item_count', className: 'text-center' },
+            {
+                data: null,
+                orderable: false,
+                render: function (row) {
+                    return '<a href="/purchases/' + row.id + '" class="btn btn-sm btn-outline-primary me-1">'
+                         + '<i class="bi bi-eye"></i> 查看</a>'
+                         + '<button class="btn btn-sm btn-outline-danger btn-delete"'
+                         + ' data-id="' + row.id + '" data-po="' + row.po_no + '">'
+                         + '<i class="bi bi-trash"></i> 删除</button>';
+                }
+            }
+        ],
+        language: { url: '//cdn.datatables.net/plug-ins/1.13.8/i18n/zh.json' },
+        order: [[1, 'desc']],
+        pageLength: 25,
+        responsive: true
+    });
+
+    // Query button reloads DataTable with current filters
+    $('#btn-query').on('click', function () {
+        var qs = buildQueryString(getFilterParams());
+        $('#btn-export').attr('href', '/export/excel' + (qs ? '?' + qs : ''));
+        table.ajax.reload();
+    });
+
+    // Delete button — show modal
+    $('#purchases-table').on('click', '.btn-delete', function () {
+        var id = $(this).data('id');
+        var po = $(this).data('po');
+        $('#delete-po-no').text(po);
+        $('#delete-form').attr('action', '/purchases/' + id + '/delete');
+        var modal = new bootstrap.Modal(document.getElementById('deleteModal'));
+        modal.show();
+    });
+});
+</script>
 {% endblock %}
