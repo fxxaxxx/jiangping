@@ -13,7 +13,9 @@ def list_purchases():
 
 @bp.route('/api/list')
 def api_list():
-    query = PurchaseOrder.query.join(Supplier)
+    """Return item-level data in Excel format, grouped by PO."""
+    query = db.session.query(PurchaseItem).join(PurchaseOrder).join(Supplier)
+
     supplier_id = request.args.get('supplier_id', type=int)
     if supplier_id:
         query = query.filter(PurchaseOrder.supplier_id == supplier_id)
@@ -26,16 +28,32 @@ def api_list():
     po_no = request.args.get('po_no', '').strip()
     if po_no:
         query = query.filter(PurchaseOrder.po_no.contains(po_no))
-    orders = query.order_by(PurchaseOrder.po_date.desc()).all()
+
+    items = query.order_by(
+        Supplier.short_name, PurchaseOrder.po_date.desc(), PurchaseOrder.po_no, PurchaseItem.id
+    ).all()
+
     result = []
-    for o in orders:
+    last_po_no = None
+    for item in items:
+        order = item.order
+        is_first = (order.po_no != last_po_no)
+        last_po_no = order.po_no
+
         result.append({
-            'id': o.id, 'po_no': o.po_no,
-            'po_date': o.po_date.strftime('%Y-%m-%d') if o.po_date else '',
-            'supplier': o.supplier.short_name or o.supplier.name,
-            'total_amount': float(o.total_amount or 0),
-            'delivery_date': o.delivery_date.strftime('%Y-%m-%d') if o.delivery_date else '',
-            'item_count': o.items.count(),
+            'order_id': order.id,
+            'item_id': item.id,
+            'po_date': order.po_date.strftime('%Y-%m-%d') if order.po_date and is_first else '',
+            'po_no': order.po_no if is_first else '',
+            'product_code': item.product_code or '',
+            'product_name': item.product_name or '',
+            'quantity': item.quantity,
+            'unit': item.unit or 'PCS',
+            'unit_price': float(item.unit_price or 0),
+            'amount': float(item.amount or 0),
+            'delivery_date': order.delivery_date.strftime('%Y-%m-%d') if order.delivery_date and is_first else '',
+            'remarks': item.remarks or '',
+            'is_first': is_first,
         })
     return jsonify({'data': result})
 
