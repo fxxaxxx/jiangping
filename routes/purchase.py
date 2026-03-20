@@ -96,8 +96,6 @@ def import_excel():
             if df.empty or len(df) < 2:
                 continue
 
-            # Header row is row 0: PO期, (空), PO.NO, 货号, 货品名称, 数量, 单位RMB, 单价RMB, 金额RMB, 交货期, 备注
-            # Data starts from row 1
             supplier_short = sheet_name.strip()
 
             # Find or create supplier
@@ -107,6 +105,12 @@ def import_excel():
                 db.session.add(supplier)
                 db.session.flush()
 
+            # Detect column mapping from header row (row 0)
+            header = [str(c).strip() for c in df.iloc[0].tolist()]
+            col_map = _detect_columns(header)
+            if col_map is None:
+                continue  # Skip unrecognized sheets
+
             current_po_no = None
             current_po_date = None
             current_delivery_date = None
@@ -115,34 +119,33 @@ def import_excel():
             for idx in range(1, len(df)):
                 row = df.iloc[idx]
 
-                # Column mapping (based on the Excel structure):
-                # 0: PO期(date), 1: (unused), 2: PO.NO, 3: 货号, 4: 货品名称
-                # 5: 数量, 6: 单位RMB, 7: 单价RMB, 8: 金额RMB, 9: 交货期, 10: 备注
+                def cell(key):
+                    ci = col_map.get(key)
+                    if ci is None or ci >= len(row):
+                        return None
+                    v = row.iloc[ci]
+                    return v if pd.notna(v) else None
 
-                po_date_val = row.iloc[0] if len(row) > 0 else None
-                po_no_val = row.iloc[2] if len(row) > 2 else None
-                product_code = str(row.iloc[3]).strip() if len(row) > 3 and pd.notna(row.iloc[3]) else ''
-                product_name = str(row.iloc[4]).strip() if len(row) > 4 and pd.notna(row.iloc[4]) else ''
-                quantity = row.iloc[5] if len(row) > 5 and pd.notna(row.iloc[5]) else 0
-                unit = str(row.iloc[6]).strip() if len(row) > 6 and pd.notna(row.iloc[6]) else 'PCS'
-                unit_price = row.iloc[7] if len(row) > 7 and pd.notna(row.iloc[7]) else 0
-                amount = row.iloc[8] if len(row) > 8 and pd.notna(row.iloc[8]) else 0
-                delivery_date_val = row.iloc[9] if len(row) > 9 else None
-                remarks = str(row.iloc[10]).strip() if len(row) > 10 and pd.notna(row.iloc[10]) else ''
-
-                # Skip rows without product name
+                product_name = str(cell('product_name') or '').strip()
                 if not product_name or product_name == 'nan':
                     continue
 
-                # Parse PO number - new order if PO.NO is present
-                if pd.notna(po_no_val) and str(po_no_val).strip() and str(po_no_val).strip() != 'nan':
-                    current_po_no = str(po_no_val).strip()
+                po_no_val = cell('po_no')
+                po_date_val = cell('po_date')
+                product_code = str(cell('product_code') or '').strip()
+                quantity = cell('quantity') or 0
+                unit = str(cell('unit') or 'PCS').strip()
+                unit_price = cell('unit_price') or 0
+                amount = cell('amount') or 0
+                delivery_date_val = cell('delivery_date')
+                remarks = str(cell('remarks') or '').strip()
 
-                    # Parse PO date
+                # New order if PO.NO is present
+                if po_no_val is not None and str(po_no_val).strip() and str(po_no_val).strip() != 'nan':
+                    current_po_no = str(po_no_val).strip()
                     current_po_date = _parse_excel_date(po_date_val)
                     current_delivery_date = _parse_excel_date(delivery_date_val)
 
-                    # Find or create order
                     current_order = PurchaseOrder.query.filter_by(po_no=current_po_no).first()
                     if not current_order:
                         current_order = PurchaseOrder(
@@ -158,8 +161,7 @@ def import_excel():
                         db.session.flush()
                         total_orders += 1
                 else:
-                    # Update delivery date if present on continuation row
-                    if pd.notna(delivery_date_val):
+                    if delivery_date_val is not None:
                         dd = _parse_excel_date(delivery_date_val)
                         if dd:
                             current_delivery_date = dd
@@ -191,7 +193,6 @@ def import_excel():
                 else:
                     product_code = ''
 
-                # Create item
                 item = PurchaseItem(
                     purchase_order_id=current_order.id,
                     product_code=product_code,
@@ -206,7 +207,7 @@ def import_excel():
                 db.session.add(item)
                 total_items += 1
 
-            # Update order totals for this sheet
+            # Update order totals
             for order in PurchaseOrder.query.filter_by(supplier_id=supplier.id).all():
                 order.total_amount = sum(
                     float(i.amount or 0) for i in order.items.all()
@@ -220,6 +221,33 @@ def import_excel():
         flash(f'导入失败: {str(e)}', 'danger')
 
     return redirect(url_for('purchase.list_purchases'))
+
+
+def _detect_columns(header):
+    """Detect column indices from header row by matching known column names."""
+    col_map = {}
+    name_mapping = {
+        'po_date': ('PO期', '日期'),
+        'po_no': ('PO.NO', '采购单号', 'PO.No'),
+        'product_code': ('货号',),
+        'product_name': ('货品名称', '产品名称', '品名'),
+        'quantity': ('数量',),
+        'unit': ('单位RMB', '单位'),
+        'unit_price': ('单价RMB', '单价'),
+        'amount': ('金额RMB', '金额'),
+        'delivery_date': ('交货期', '交货日期'),
+        'remarks': ('备注',),
+    }
+    for key, names in name_mapping.items():
+        for i, h in enumerate(header):
+            if h in names:
+                col_map[key] = i
+                break
+
+    # Must have at least po_no and product_name to be valid
+    if 'po_no' not in col_map or 'product_name' not in col_map:
+        return None
+    return col_map
 
 
 def _parse_excel_date(val):
