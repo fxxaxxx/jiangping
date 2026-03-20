@@ -9,39 +9,18 @@
     background-color: rgba(13, 110, 253, 0.05);
 }
 
-/* 采购表格列宽 */
+/* 采购表格 - 不换行，可横向滚动 */
+.table-scroll-wrapper {
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+}
 #purchases-table {
-    table-layout: fixed;
-    width: 100% !important;
-}
-#purchases-table th:nth-child(1),
-#purchases-table td:nth-child(1) { width: 90px; }  /* 日期 */
-#purchases-table th:nth-child(2),
-#purchases-table td:nth-child(2) { width: 140px; } /* 采购单号 */
-#purchases-table th:nth-child(3),
-#purchases-table td:nth-child(3) { width: 90px; }  /* 货号 */
-#purchases-table th:nth-child(4),
-#purchases-table td:nth-child(4) { width: auto; }  /* 货品名称 - 自适应 */
-#purchases-table th:nth-child(5),
-#purchases-table td:nth-child(5) { width: 70px; }  /* 数量 */
-#purchases-table th:nth-child(6),
-#purchases-table td:nth-child(6) { width: 55px; }  /* 单位 */
-#purchases-table th:nth-child(7),
-#purchases-table td:nth-child(7) { width: 75px; }  /* 单价 */
-#purchases-table th:nth-child(8),
-#purchases-table td:nth-child(8) { width: 90px; }  /* 金额 */
-#purchases-table th:nth-child(9),
-#purchases-table td:nth-child(9) { width: 90px; }  /* 交货期 */
-#purchases-table th:nth-child(10),
-#purchases-table td:nth-child(10) { width: 120px; } /* 备注 */
-
-#purchases-table td {
-    overflow: hidden;
-    text-overflow: ellipsis;
     white-space: nowrap;
+    width: auto !important;
+    min-width: 100%;
 }
-#purchases-table td:nth-child(4),
-#purchases-table td:nth-child(10) {
-    white-space: normal;
-    word-break: break-all;
+#purchases-table td,
+#purchases-table th {
+    white-space: nowrap;
+    padding: 0.4rem 0.6rem;
 }
