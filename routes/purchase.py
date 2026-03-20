@@ -1,5 +1,8 @@
-from flask import Blueprint, render_template, request, jsonify, flash, redirect, url_for
+import os
+from datetime import datetime
+from flask import Blueprint, render_template, request, jsonify, flash, redirect, url_for, current_app
 from models import db, PurchaseOrder, PurchaseItem, Supplier
+import pandas as pd
 
 bp = Blueprint('purchase', __name__, url_prefix='/purchases')
 
@@ -49,6 +52,177 @@ def delete_order(order_id):
     db.session.commit()
     flash(f'采购单 {order.po_no} 已删除', 'success')
     return redirect(url_for('purchase.list_purchases'))
+
+@bp.route('/import-excel', methods=['POST'])
+def import_excel():
+    """Import purchase data from an Excel file (one sheet per supplier)."""
+    if 'file' not in request.files:
+        flash('没有选择文件', 'danger')
+        return redirect(url_for('purchase.list_purchases'))
+
+    file = request.files['file']
+    if not file.filename.lower().endswith(('.xls', '.xlsx')):
+        flash('请上传 Excel 文件 (.xls 或 .xlsx)', 'danger')
+        return redirect(url_for('purchase.list_purchases'))
+
+    filepath = os.path.join(current_app.config['UPLOAD_FOLDER'], file.filename)
+    file.save(filepath)
+
+    try:
+        xls = pd.ExcelFile(filepath)
+        total_orders = 0
+        total_items = 0
+
+        for sheet_name in xls.sheet_names:
+            df = pd.read_excel(xls, sheet_name=sheet_name, header=None)
+            if df.empty or len(df) < 2:
+                continue
+
+            # Header row is row 0: PO期, (空), PO.NO, 货号, 货品名称, 数量, 单位RMB, 单价RMB, 金额RMB, 交货期, 备注
+            # Data starts from row 1
+            supplier_short = sheet_name.strip()
+
+            # Find or create supplier
+            supplier = Supplier.query.filter_by(short_name=supplier_short).first()
+            if not supplier:
+                supplier = Supplier(name=supplier_short, short_name=supplier_short)
+                db.session.add(supplier)
+                db.session.flush()
+
+            current_po_no = None
+            current_po_date = None
+            current_delivery_date = None
+            current_order = None
+
+            for idx in range(1, len(df)):
+                row = df.iloc[idx]
+
+                # Column mapping (based on the Excel structure):
+                # 0: PO期(date), 1: (unused), 2: PO.NO, 3: 货号, 4: 货品名称
+                # 5: 数量, 6: 单位RMB, 7: 单价RMB, 8: 金额RMB, 9: 交货期, 10: 备注
+
+                po_date_val = row.iloc[0] if len(row) > 0 else None
+                po_no_val = row.iloc[2] if len(row) > 2 else None
+                product_code = str(row.iloc[3]).strip() if len(row) > 3 and pd.notna(row.iloc[3]) else ''
+                product_name = str(row.iloc[4]).strip() if len(row) > 4 and pd.notna(row.iloc[4]) else ''
+                quantity = row.iloc[5] if len(row) > 5 and pd.notna(row.iloc[5]) else 0
+                unit = str(row.iloc[6]).strip() if len(row) > 6 and pd.notna(row.iloc[6]) else 'PCS'
+                unit_price = row.iloc[7] if len(row) > 7 and pd.notna(row.iloc[7]) else 0
+                amount = row.iloc[8] if len(row) > 8 and pd.notna(row.iloc[8]) else 0
+                delivery_date_val = row.iloc[9] if len(row) > 9 else None
+                remarks = str(row.iloc[10]).strip() if len(row) > 10 and pd.notna(row.iloc[10]) else ''
+
+                # Skip rows without product name
+                if not product_name or product_name == 'nan':
+                    continue
+
+                # Parse PO number - new order if PO.NO is present
+                if pd.notna(po_no_val) and str(po_no_val).strip() and str(po_no_val).strip() != 'nan':
+                    current_po_no = str(po_no_val).strip()
+
+                    # Parse PO date
+                    current_po_date = _parse_excel_date(po_date_val)
+                    current_delivery_date = _parse_excel_date(delivery_date_val)
+
+                    # Find or create order
+                    current_order = PurchaseOrder.query.filter_by(po_no=current_po_no).first()
+                    if not current_order:
+                        current_order = PurchaseOrder(
+                            po_no=current_po_no,
+                            po_date=current_po_date,
+                            supplier_id=supplier.id,
+                            delivery_date=current_delivery_date,
+                            receiver='',
+                            total_amount=0,
+                            pdf_filename='',
+                        )
+                        db.session.add(current_order)
+                        db.session.flush()
+                        total_orders += 1
+                else:
+                    # Update delivery date if present on continuation row
+                    if pd.notna(delivery_date_val):
+                        dd = _parse_excel_date(delivery_date_val)
+                        if dd:
+                            current_delivery_date = dd
+
+                if not current_order:
+                    continue
+
+                # Parse numeric values
+                try:
+                    quantity = int(float(quantity)) if quantity else 0
+                except (ValueError, TypeError):
+                    quantity = 0
+                try:
+                    unit_price = float(unit_price) if unit_price else 0
+                except (ValueError, TypeError):
+                    unit_price = 0
+                try:
+                    amount = float(amount) if amount else 0
+                except (ValueError, TypeError):
+                    amount = 0
+
+                # Handle product_code that might be numeric
+                if product_code and product_code != 'nan':
+                    try:
+                        pc = float(product_code)
+                        product_code = str(int(pc)) if pc == int(pc) else str(pc)
+                    except (ValueError, TypeError):
+                        pass
+                else:
+                    product_code = ''
+
+                # Create item
+                item = PurchaseItem(
+                    purchase_order_id=current_order.id,
+                    product_code=product_code,
+                    product_name=product_name,
+                    specification='',
+                    quantity=quantity,
+                    unit=unit if unit != 'nan' else 'PCS',
+                    unit_price=unit_price,
+                    amount=amount,
+                    remarks=remarks if remarks != 'nan' else '',
+                )
+                db.session.add(item)
+                total_items += 1
+
+            # Update order totals for this sheet
+            for order in PurchaseOrder.query.filter_by(supplier_id=supplier.id).all():
+                order.total_amount = sum(
+                    float(i.amount or 0) for i in order.items.all()
+                )
+
+        db.session.commit()
+        flash(f'导入成功！共导入 {total_orders} 个采购单，{total_items} 条明细', 'success')
+
+    except Exception as e:
+        db.session.rollback()
+        flash(f'导入失败: {str(e)}', 'danger')
+
+    return redirect(url_for('purchase.list_purchases'))
+
+
+def _parse_excel_date(val):
+    """Parse various date formats from Excel."""
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return None
+    if isinstance(val, datetime):
+        return val.date()
+    if isinstance(val, pd.Timestamp):
+        return val.date()
+    try:
+        # Excel serial date number
+        if isinstance(val, (int, float)):
+            return pd.Timestamp('1899-12-30') + pd.Timedelta(days=int(val))
+    except Exception:
+        pass
+    try:
+        return datetime.strptime(str(val).strip(), '%Y-%m-%d').date()
+    except Exception:
+        return None
+
 
 @bp.route('/item/<int:item_id>/update', methods=['POST'])
 def update_item(item_id):

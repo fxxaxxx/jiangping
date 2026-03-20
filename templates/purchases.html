@@ -4,10 +4,15 @@
 {% block content %}
 <div class="d-flex justify-content-between align-items-center mb-3">
     <h2 class="mb-0"><i class="bi bi-cart me-2"></i>采购管理</h2>
-    <a href="{{ url_for('export.export_excel') }}?{{ request.query_string.decode() }}"
-       id="btn-export" class="btn btn-success">
-        <i class="bi bi-file-earmark-excel me-1"></i>导出 Excel
-    </a>
+    <div>
+        <button class="btn btn-primary me-2" data-bs-toggle="modal" data-bs-target="#importModal">
+            <i class="bi bi-upload me-1"></i>导入 Excel
+        </button>
+        <a href="{{ url_for('export.export_excel') }}?{{ request.query_string.decode() }}"
+           id="btn-export" class="btn btn-success">
+            <i class="bi bi-file-earmark-excel me-1"></i>导出 Excel
+        </a>
+    </div>
 </div>
 
 <!-- Filter card -->
@@ -81,6 +86,30 @@
                     <button type="submit" class="btn btn-danger">确认删除</button>
                 </form>
             </div>
+        </div>
+    </div>
+</div>
+<!-- Import Excel modal -->
+<div class="modal fade" id="importModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-upload me-2"></i>导入 Excel</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <form action="{{ url_for('purchase.import_excel') }}" method="POST" enctype="multipart/form-data">
+                <div class="modal-body">
+                    <p class="text-muted small">支持导入按供应商分sheet的采购Excel文件（.xls/.xlsx），每个sheet名为供应商简称，表头格式：PO期、PO.NO、货号、货品名称、数量、单位RMB、单价RMB、金额RMB、交货期、备注</p>
+                    <div class="mb-3">
+                        <label class="form-label">选择 Excel 文件</label>
+                        <input type="file" name="file" class="form-control" accept=".xls,.xlsx" required>
+                    </div>
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn btn-secondary" data-bs-dismiss="modal">取消</button>
+                    <button type="submit" class="btn btn-primary"><i class="bi bi-upload me-1"></i>开始导入</button>
+                </div>
+            </form>
         </div>
     </div>
 </div>
