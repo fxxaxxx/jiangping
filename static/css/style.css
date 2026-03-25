@@ -14,13 +14,16 @@
     overflow-x: auto;
     -webkit-overflow-scrolling: touch;
 }
-#purchases-table {
+#purchases-table,
+#delivery-table {
     white-space: nowrap;
     width: auto !important;
     min-width: 100%;
 }
 #purchases-table td,
-#purchases-table th {
+#purchases-table th,
+#delivery-table td,
+#delivery-table th {
     white-space: nowrap;
     padding: 0.4rem 0.6rem;
 }

@@ -1,7 +1,9 @@
 import os
+import re
 from datetime import datetime
 from flask import Blueprint, render_template, request, jsonify, flash, redirect, url_for, current_app
-from models import db, PurchaseOrder, PurchaseItem, Supplier
+from models import db, PurchaseOrder, PurchaseItem, Supplier, DeliveryNoteItem, DeliveryNote
+from sqlalchemy import func
 import pandas as pd
 
 bp = Blueprint('purchase', __name__, url_prefix='/purchases')
@@ -9,7 +11,14 @@ bp = Blueprint('purchase', __name__, url_prefix='/purchases')
 @bp.route('/')
 def list_purchases():
     suppliers = Supplier.query.order_by(Supplier.short_name).all()
-    return render_template('purchases.html', suppliers=suppliers)
+    # Collect distinct years from purchase orders
+    year_rows = db.session.query(
+        db.func.distinct(db.extract('year', PurchaseOrder.po_date))
+    ).filter(PurchaseOrder.po_date.isnot(None)).order_by(
+        db.extract('year', PurchaseOrder.po_date).desc()
+    ).all()
+    years = [int(r[0]) for r in year_rows]
+    return render_template('purchases.html', suppliers=suppliers, years=years)
 
 @bp.route('/api/list')
 def api_list():
@@ -19,6 +28,9 @@ def api_list():
     supplier_id = request.args.get('supplier_id', type=int)
     if supplier_id:
         query = query.filter(PurchaseOrder.supplier_id == supplier_id)
+    year = request.args.get('year', type=int)
+    if year:
+        query = query.filter(db.extract('year', PurchaseOrder.po_date) == year)
     date_from = request.args.get('date_from')
     if date_from:
         query = query.filter(PurchaseOrder.po_date >= date_from)
@@ -40,18 +52,31 @@ def api_list():
         is_first = (order.po_no != last_po_no)
         last_po_no = order.po_no
 
+        # Calculate delivered quantity from delivery notes
+        delivered_qty = db.session.query(
+            func.coalesce(func.sum(DeliveryNoteItem.quantity), 0)
+        ).join(DeliveryNote).filter(
+            DeliveryNoteItem.po_no == order.po_no,
+            DeliveryNoteItem.product_name == item.product_name,
+        ).scalar()
+        delivered_qty = float(delivered_qty)
+        purchase_qty = float(item.quantity or 0)
+        outstanding = purchase_qty - delivered_qty
+
         result.append({
             'order_id': order.id,
             'item_id': item.id,
-            'po_date': order.po_date.strftime('%Y-%m-%d') if order.po_date and is_first else '',
-            'po_no': order.po_no if is_first else '',
+            'po_date': order.po_date.strftime('%#m/%#d') if order.po_date else '',
+            'po_no': order.po_no or '',
             'product_code': item.product_code or '',
             'product_name': item.product_name or '',
             'quantity': item.quantity,
             'unit': item.unit or 'PCS',
             'unit_price': float(item.unit_price or 0),
             'amount': float(item.amount or 0),
-            'delivery_date': order.delivery_date.strftime('%Y-%m-%d') if order.delivery_date and is_first else '',
+            'delivered_qty': delivered_qty,
+            'outstanding': outstanding,
+            'delivery_date': order.delivery_date.strftime('%#m/%#d') if order.delivery_date and is_first else '',
             'remarks': item.remarks or '',
             'is_first': is_first,
         })
@@ -139,6 +164,19 @@ def import_excel():
                 amount = cell('amount') or 0
                 delivery_date_val = cell('delivery_date')
                 remarks = str(cell('remarks') or '').strip()
+
+                # Skip if po_no is actually a date (datetime object or date-like string)
+                if po_no_val is not None and isinstance(po_no_val, datetime):
+                    if not current_po_date:
+                        current_po_date = po_no_val.date()
+                    po_no_val = None
+                elif po_no_val is not None:
+                    po_str = str(po_no_val).strip()
+                    # Detect date-like strings: "2025-07-22 00:00:00" or "2025-07-22"
+                    if re.match(r'^\d{4}-\d{2}-\d{2}', po_str):
+                        if not current_po_date:
+                            current_po_date = _parse_excel_date(po_no_val)
+                        po_no_val = None
 
                 # New order if PO.NO is present
                 if po_no_val is not None and str(po_no_val).strip() and str(po_no_val).strip() != 'nan':
@@ -268,6 +306,132 @@ def _parse_excel_date(val):
         return datetime.strptime(str(val).strip(), '%Y-%m-%d').date()
     except Exception:
         return None
+
+
+@bp.route('/api/create', methods=['POST'])
+def api_create():
+    """Create a new purchase order with items."""
+    data = request.get_json()
+    if not data:
+        return jsonify({'error': '无数据'}), 400
+
+    supplier_id = data.get('supplier_id')
+    if not supplier_id:
+        return jsonify({'error': '请选择供应商'}), 400
+
+    po_no = (data.get('po_no') or '').strip()
+    if not po_no:
+        return jsonify({'error': '请输入采购单号'}), 400
+
+    # Check duplicate
+    existing = PurchaseOrder.query.filter_by(po_no=po_no).first()
+    if existing:
+        return jsonify({'error': f'采购单号 {po_no} 已存在'}), 400
+
+    po_date = None
+    if data.get('po_date'):
+        try:
+            po_date = datetime.strptime(data['po_date'], '%Y-%m-%d').date()
+        except ValueError:
+            pass
+
+    delivery_date = None
+    if data.get('delivery_date'):
+        try:
+            delivery_date = datetime.strptime(data['delivery_date'], '%Y-%m-%d').date()
+        except ValueError:
+            pass
+
+    order = PurchaseOrder(
+        po_no=po_no,
+        po_date=po_date,
+        supplier_id=supplier_id,
+        delivery_date=delivery_date,
+        receiver='',
+        total_amount=0,
+        pdf_filename='',
+    )
+    db.session.add(order)
+    db.session.flush()
+
+    for it in data.get('items', []):
+        product_name = (it.get('product_name') or '').strip()
+        if not product_name:
+            continue
+        item = PurchaseItem(
+            purchase_order_id=order.id,
+            product_code=(it.get('product_code') or '').strip(),
+            product_name=product_name,
+            specification='',
+            quantity=int(float(it.get('quantity') or 0)),
+            unit=(it.get('unit') or 'PCS').strip(),
+            unit_price=float(it.get('unit_price') or 0),
+            amount=float(it.get('amount') or 0),
+            remarks=(it.get('remarks') or '').strip(),
+        )
+        db.session.add(item)
+
+    order.total_amount = sum(float(i.get('amount') or 0) for i in data.get('items', []))
+    db.session.commit()
+    return jsonify({'success': True, 'order_id': order.id})
+
+
+@bp.route('/api/item/<int:item_id>', methods=['PUT'])
+def api_update_item(item_id):
+    """Update a purchase item."""
+    item = PurchaseItem.query.get_or_404(item_id)
+    data = request.get_json()
+    for field in ['product_code', 'product_name', 'specification', 'remarks']:
+        if field in data:
+            setattr(item, field, (data[field] or '').strip())
+    if 'unit' in data:
+        item.unit = (data['unit'] or 'PCS').strip()
+    for field in ['quantity']:
+        if field in data:
+            try:
+                setattr(item, field, int(float(data[field] or 0)))
+            except (ValueError, TypeError):
+                pass
+    for field in ['unit_price', 'amount']:
+        if field in data:
+            try:
+                setattr(item, field, float(data[field] or 0))
+            except (ValueError, TypeError):
+                pass
+
+    # Recalculate order total
+    order = item.order
+    db.session.flush()
+    order.total_amount = sum(float(i.amount or 0) for i in order.items.all())
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+@bp.route('/api/item/<int:item_id>', methods=['DELETE'])
+def api_delete_item(item_id):
+    """Delete a purchase item."""
+    item = PurchaseItem.query.get_or_404(item_id)
+    order = item.order
+    db.session.delete(item)
+    db.session.flush()
+
+    # If order has no more items, delete the order too
+    if order.items.count() == 0:
+        db.session.delete(order)
+    else:
+        order.total_amount = sum(float(i.amount or 0) for i in order.items.all())
+
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+@bp.route('/api/order/<int:order_id>', methods=['DELETE'])
+def api_delete_order(order_id):
+    """Delete an entire purchase order."""
+    order = PurchaseOrder.query.get_or_404(order_id)
+    db.session.delete(order)
+    db.session.commit()
+    return jsonify({'success': True})
 
 
 @bp.route('/item/<int:item_id>/update', methods=['POST'])
