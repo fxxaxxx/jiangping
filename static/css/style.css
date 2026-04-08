@@ -9,21 +9,19 @@
     background-color: rgba(13, 110, 253, 0.05);
 }
 
-/* 采购表格 - 不换行，可横向滚动 */
-.table-scroll-wrapper {
-    overflow-x: auto;
-    -webkit-overflow-scrolling: touch;
-}
+/* 采购/交货表格 - 自适应宽度，允许换行 */
 #purchases-table,
 #delivery-table {
-    white-space: nowrap;
-    width: auto !important;
-    min-width: 100%;
+    width: 100% !important;
+    table-layout: fixed;
 }
 #purchases-table td,
 #purchases-table th,
 #delivery-table td,
 #delivery-table th {
-    white-space: nowrap;
-    padding: 0.4rem 0.6rem;
+    padding: 0.35rem 0.4rem;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+    white-space: normal;
+    vertical-align: middle;
 }

@@ -27,7 +27,6 @@ def parse_purchase_pdf(pdf_path: str) -> dict:
                 {
                     'product_code': str,
                     'product_name': str,
-                    'specification': str,
                     'quantity': int,
                     'unit': str,
                     'unit_price': float,
@@ -187,7 +186,6 @@ def _try_parse_item_row(row: list) -> dict | None:
     return {
         'product_code': product_code,
         'product_name': product_name,
-        'specification': specification,
         'quantity': quantity,
         'unit': unit,
         'unit_price': unit_price,
@@ -203,13 +201,15 @@ def _try_parse_item_row(row: list) -> dict | None:
 def _split_product_name(raw: str) -> tuple[str, str, str]:
     """Split a raw product-name cell into (product_code, product_name, specification).
 
+    Product name and specification are merged into product_name.
+
     Examples
     --------
     "JWC2269-彩卡（XS码）\\n350G粉灰 4C+光油"
-        → ("JWC2269", "彩卡 XS码", "350G粉灰 4C+光油")
+        → ("JWC2269", "彩卡 XS码 350G粉灰 4C+光油", "")
 
     "JWC4336-彩卡-R04（XS码）\\n350G粉灰 4C+光油"
-        → ("JWC4336", "彩卡-R04 XS码", "350G粉灰 4C+光油")
+        → ("JWC4336", "彩卡-R04 XS码 350G粉灰 4C+光油", "")
     """
     parts = raw.split('\n', 1)
     first_line = parts[0].strip()
@@ -217,7 +217,6 @@ def _split_product_name(raw: str) -> tuple[str, str, str]:
 
     # Extract product code: leading alphanumeric segment before the first '-'
     # that is followed by Chinese characters.
-    # e.g. "JWC2269-彩卡（XS码）" → code="JWC2269", rest="彩卡（XS码）"
     code_match = re.match(r'^([A-Z0-9]+)-(.+)$', first_line, re.UNICODE)
     if code_match:
         product_code = code_match.group(1)
@@ -226,15 +225,17 @@ def _split_product_name(raw: str) -> tuple[str, str, str]:
         product_code = ''
         remainder = first_line
 
-    # Normalise brackets: （XS码） → XS码, removing full-width parens
-    # Also handle ASCII parens just in case
+    # Normalise brackets: （XS码） → XS码
     def normalise_brackets(s: str) -> str:
         s = re.sub(r'[（(]', ' ', s)
         s = re.sub(r'[）)]', '', s)
         return s.strip()
 
     product_name = normalise_brackets(remainder)
+    # Merge specification into product_name
+    if specification:
+        product_name = product_name + ' ' + specification
     # Collapse multiple spaces
     product_name = re.sub(r'\s+', ' ', product_name).strip()
 
-    return product_code, product_name, specification
+    return product_code, product_name, ''

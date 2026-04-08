@@ -3,7 +3,7 @@ from datetime import datetime
 from flask import Blueprint, render_template, request, jsonify, current_app
 from werkzeug.utils import secure_filename
 from parser.pdf_parser import parse_purchase_pdf
-from models import db, Supplier, PurchaseOrder, PurchaseItem
+from models import db, Supplier, PurchaseOrder, PurchaseItem, DeliveryNote, DeliveryNoteItem
 
 
 def _parse_date(date_str):
@@ -83,7 +83,7 @@ def save_parsed():
             material_code=item_data.get('material_code', ''),
             product_code=item_data.get('product_code', ''),
             product_name=item_data.get('product_name', ''),
-            specification=item_data.get('specification', ''),
+            specification='',
             quantity=item_data.get('quantity', 0),
             unit=item_data.get('unit', 'PCS'),
             unit_price=item_data.get('unit_price', 0),
@@ -91,5 +91,31 @@ def save_parsed():
             remarks=item_data.get('remarks', ''),
         )
         db.session.add(item)
+    db.session.flush()
+
+    # Recalculate remarks for this order based on delivery notes
+    for pi in order.items.all():
+        entries = []
+        dis = DeliveryNoteItem.query.join(DeliveryNote).filter(
+            DeliveryNoteItem.po_no == po_no,
+            DeliveryNoteItem.product_name == pi.product_name,
+            DeliveryNote.delivery_date.isnot(None),
+        ).all()
+        if not dis and pi.product_code:
+            dis = DeliveryNoteItem.query.join(DeliveryNote).filter(
+                DeliveryNoteItem.po_no == po_no,
+                DeliveryNoteItem.product_code == pi.product_code,
+                DeliveryNote.delivery_date.isnot(None),
+            ).all()
+        for di in dis:
+            if di.quantity:
+                dt = di.note.delivery_date
+                qty = float(di.quantity)
+                qty_str = str(int(qty)) if qty == int(qty) else str(qty)
+                entries.append((dt, f'{dt.month}/{dt.day}送{qty_str}'))
+        if entries:
+            entries.sort(key=lambda x: x[0])
+            pi.remarks = '，'.join(e[1] for e in entries)
+
     db.session.commit()
     return jsonify({'success': True, 'message': f'采购单 {po_no} 已保存，共 {len(data.get("items", []))} 条明细'})

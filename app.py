@@ -13,17 +13,15 @@ def create_app():
     from routes.upload import bp as upload_bp
     from routes.purchase import bp as purchase_bp
     from routes.supplier import bp as supplier_bp
-    from routes.delivery import bp as delivery_bp
     from routes.export import bp as export_bp
-    from routes.dashboard import bp as dashboard_bp
     from routes.delivery_mgmt import bp as delivery_mgmt_bp
+    from routes.problems import bp as problems_bp
     app.register_blueprint(upload_bp)
     app.register_blueprint(purchase_bp)
     app.register_blueprint(supplier_bp)
-    app.register_blueprint(delivery_bp)
     app.register_blueprint(export_bp)
-    app.register_blueprint(dashboard_bp)
     app.register_blueprint(delivery_mgmt_bp)
+    app.register_blueprint(problems_bp)
     @app.route('/')
     def index():
         from flask import redirect, url_for
@@ -32,4 +30,4 @@ def create_app():
 
 if __name__ == '__main__':
     app = create_app()
-    app.run(debug=True, port=5001)
+    app.run(host='0.0.0.0', debug=True, port=5001)

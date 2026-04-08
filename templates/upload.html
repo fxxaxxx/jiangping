@@ -102,7 +102,6 @@
               <th>物料编号</th>
               <th>货号</th>
               <th>货品名称</th>
-              <th>规格</th>
               <th class="text-end">数量</th>
               <th>单位</th>
               <th class="text-end">单价</th>
@@ -258,7 +257,6 @@
         <td>${esc(item.material_code)}</td>
         <td>${esc(item.product_code)}</td>
         <td>${esc(item.product_name)}</td>
-        <td>${esc(item.specification)}</td>
         <td class="text-end">${fmtNum(item.quantity)}</td>
         <td>${esc(item.unit)}</td>
         <td class="text-end">${fmtNum(item.unit_price)}</td>
@@ -294,9 +292,10 @@
         showAlert(json.error || '保存失败');
         return;
       }
-      showAlert(`<i class="bi bi-check-circle me-1"></i>${json.message}`, 'success');
+      showAlert(`<i class="bi bi-check-circle me-1"></i>${json.message}，正在跳转...`, 'success');
       previewSection.style.display = 'none';
       parsedData = null;
+      setTimeout(() => { window.location.href = '/purchases'; }, 1500);
     } catch (err) {
       showAlert('网络错误：' + err.message);
     } finally {

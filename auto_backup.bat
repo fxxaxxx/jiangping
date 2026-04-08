@@ -10,5 +10,4 @@ if not exist "%BACKUP_DIR%" mkdir "%BACKUP_DIR%"
 :: 备份数据库
 copy /Y "%DB_FILE%" "%BACKUP_DIR%\data_%TIMESTAMP%.db" >nul
 
-
 exit /b 0

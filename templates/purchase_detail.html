@@ -63,7 +63,6 @@
                         <th>物料编号</th>
                         <th>货号</th>
                         <th>货品名称</th>
-                        <th>规格</th>
                         <th class="text-end">数量</th>
                         <th>单位</th>
                         <th class="text-end">单价</th>
@@ -78,7 +77,6 @@
                         <td>{{ item.material_code or '' }}</td>
                         <td>{{ item.product_code or '' }}</td>
                         <td>{{ item.product_name or '' }}</td>
-                        <td>{{ item.specification or '' }}</td>
                         <td class="text-end">{{ item.quantity }}</td>
                         <td>{{ item.unit or '' }}</td>
                         <td class="text-end">{{ '%.4f'|format(item.unit_price|float) }}</td>

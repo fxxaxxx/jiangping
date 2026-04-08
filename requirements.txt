@@ -4,3 +4,5 @@ pdfplumber==0.11.6
 pandas==2.2.3
 openpyxl==3.1.5
 easyocr==1.7.2
+opencv-python==4.11.0.86
+numpy==1.26.4

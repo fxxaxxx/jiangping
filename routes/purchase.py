@@ -11,14 +11,7 @@ bp = Blueprint('purchase', __name__, url_prefix='/purchases')
 @bp.route('/')
 def list_purchases():
     suppliers = Supplier.query.order_by(Supplier.short_name).all()
-    # Collect distinct years from purchase orders
-    year_rows = db.session.query(
-        db.func.distinct(db.extract('year', PurchaseOrder.po_date))
-    ).filter(PurchaseOrder.po_date.isnot(None)).order_by(
-        db.extract('year', PurchaseOrder.po_date).desc()
-    ).all()
-    years = [int(r[0]) for r in year_rows]
-    return render_template('purchases.html', suppliers=suppliers, years=years)
+    return render_template('purchases.html', suppliers=suppliers)
 
 @bp.route('/api/list')
 def api_list():
@@ -45,6 +38,16 @@ def api_list():
         Supplier.short_name, PurchaseOrder.po_date.desc(), PurchaseOrder.po_no, PurchaseItem.id
     ).all()
 
+    # Batch query: all delivered quantities grouped by (po_no, product_name)
+    delivery_sums = db.session.query(
+        DeliveryNoteItem.po_no,
+        DeliveryNoteItem.product_name,
+        func.coalesce(func.sum(DeliveryNoteItem.quantity), 0),
+    ).group_by(
+        DeliveryNoteItem.po_no, DeliveryNoteItem.product_name,
+    ).all()
+    delivery_map = {(r[0], r[1]): float(r[2]) for r in delivery_sums}
+
     result = []
     last_po_no = None
     for item in items:
@@ -52,21 +55,15 @@ def api_list():
         is_first = (order.po_no != last_po_no)
         last_po_no = order.po_no
 
-        # Calculate delivered quantity from delivery notes
-        delivered_qty = db.session.query(
-            func.coalesce(func.sum(DeliveryNoteItem.quantity), 0)
-        ).join(DeliveryNote).filter(
-            DeliveryNoteItem.po_no == order.po_no,
-            DeliveryNoteItem.product_name == item.product_name,
-        ).scalar()
-        delivered_qty = float(delivered_qty)
+        delivered_qty = delivery_map.get((order.po_no, item.product_name), 0.0)
         purchase_qty = float(item.quantity or 0)
         outstanding = purchase_qty - delivered_qty
 
         result.append({
             'order_id': order.id,
             'item_id': item.id,
-            'po_date': order.po_date.strftime('%#m/%#d') if order.po_date else '',
+            'po_date': order.po_date.strftime('%Y/%#m/%#d') if order.po_date else '',
+            'po_date_raw': order.po_date.strftime('%Y-%m-%d') if order.po_date else '',
             'po_no': order.po_no or '',
             'product_code': item.product_code or '',
             'product_name': item.product_name or '',
@@ -76,7 +73,7 @@ def api_list():
             'amount': float(item.amount or 0),
             'delivered_qty': delivered_qty,
             'outstanding': outstanding,
-            'delivery_date': order.delivery_date.strftime('%#m/%#d') if order.delivery_date and is_first else '',
+            'delivery_date': order.delivery_date.strftime('%Y/%#m/%#d') if order.delivery_date and is_first else '',
             'remarks': item.remarks or '',
             'is_first': is_first,
         })
@@ -140,6 +137,7 @@ def import_excel():
             current_po_date = None
             current_delivery_date = None
             current_order = None
+            current_product_code = ''
 
             for idx in range(1, len(df)):
                 row = df.iloc[idx]
@@ -185,7 +183,14 @@ def import_excel():
                     current_delivery_date = _parse_excel_date(delivery_date_val)
 
                     current_order = PurchaseOrder.query.filter_by(po_no=current_po_no).first()
-                    if not current_order:
+                    if current_order:
+                        # Delete old items to avoid duplicates
+                        PurchaseItem.query.filter_by(purchase_order_id=current_order.id).delete()
+                        current_order.po_date = current_po_date
+                        current_order.supplier_id = supplier.id
+                        current_order.delivery_date = current_delivery_date
+                        db.session.flush()
+                    else:
                         current_order = PurchaseOrder(
                             po_no=current_po_no,
                             po_date=current_po_date,
@@ -198,6 +203,8 @@ def import_excel():
                         db.session.add(current_order)
                         db.session.flush()
                         total_orders += 1
+                    # Reset product_code for new order
+                    current_product_code = ''
                 else:
                     if delivery_date_val is not None:
                         dd = _parse_excel_date(delivery_date_val)
@@ -221,15 +228,16 @@ def import_excel():
                 except (ValueError, TypeError):
                     amount = 0
 
-                # Handle product_code that might be numeric
+                # Handle product_code: if present, update current; if empty, inherit
                 if product_code and product_code != 'nan':
                     try:
                         pc = float(product_code)
                         product_code = str(int(pc)) if pc == int(pc) else str(pc)
                     except (ValueError, TypeError):
                         pass
+                    current_product_code = product_code
                 else:
-                    product_code = ''
+                    product_code = current_product_code
 
                 item = PurchaseItem(
                     purchase_order_id=current_order.id,
@@ -252,6 +260,15 @@ def import_excel():
                 )
 
         db.session.commit()
+
+        # Recalculate remarks for all imported items based on delivery notes
+        _recalc_remarks_from_deliveries()
+        db.session.commit()
+
+        # Refresh match problems
+        from routes.problems import refresh_problems
+        refresh_problems()
+
         flash(f'导入成功！共导入 {total_orders} 个采购单，{total_items} 条明细', 'success')
 
     except Exception as e:
@@ -265,7 +282,7 @@ def _detect_columns(header):
     """Detect column indices from header row by matching known column names."""
     col_map = {}
     name_mapping = {
-        'po_date': ('PO期', '日期'),
+        'po_date': ('日期',),
         'po_no': ('PO.NO', '采购单号', 'PO.No'),
         'product_code': ('货号',),
         'product_name': ('货品名称', '产品名称', '品名'),
@@ -306,6 +323,87 @@ def _parse_excel_date(val):
         return datetime.strptime(str(val).strip(), '%Y-%m-%d').date()
     except Exception:
         return None
+
+
+def _recalc_remarks_from_deliveries():
+    """Recalculate all purchase item remarks based on delivery note items.
+
+    Returns a list of problem strings for unmatched delivery items.
+    """
+    # Build purchase lookup: po_no -> list of (product_name, product_code)
+    purchase_lookup = {}
+    purchase_items = PurchaseItem.query.join(PurchaseOrder).all()
+    for pi in purchase_items:
+        po_no = pi.order.po_no
+        purchase_lookup.setdefault(po_no, []).append(pi)
+
+    # Get all delivery note items with po_no
+    delivery_items = db.session.query(DeliveryNoteItem).join(DeliveryNote).filter(
+        DeliveryNoteItem.po_no.isnot(None),
+        DeliveryNoteItem.po_no != '',
+    ).all()
+
+    # Match each delivery item to a purchase item, track problems
+    # matched_entries: purchase_item_id -> list of (date, qty)
+    matched_entries = {}
+    problems = []
+
+    for di in delivery_items:
+        note = di.note
+        if not note.delivery_date or not di.quantity:
+            continue
+        po_no = di.po_no
+        qty = float(di.quantity)
+        dt = note.delivery_date
+
+        # Check if po_no exists in purchases
+        if po_no not in purchase_lookup:
+            problems.append(f'采购单号 {po_no} 不存在（交货：{di.product_name}，数量{int(qty)}）')
+            continue
+
+        # Try to match product
+        pi_list = purchase_lookup[po_no]
+        match = None
+        # Exact match by product_name
+        for pi in pi_list:
+            if pi.product_name and di.product_name and pi.product_name == di.product_name:
+                match = pi
+                break
+        # Exact match by product_code
+        if not match and di.product_code:
+            for pi in pi_list:
+                if pi.product_code and pi.product_code == di.product_code:
+                    match = pi
+                    break
+        # Fuzzy match: contains
+        if not match and di.product_name:
+            for pi in pi_list:
+                if pi.product_name and (di.product_name in pi.product_name or pi.product_name in di.product_name):
+                    match = pi
+                    break
+
+        if not match:
+            problems.append(f'{po_no} 中未找到物料「{di.product_name}」（数量{int(qty)}）')
+            continue
+
+        matched_entries.setdefault(match.id, []).append((dt, qty))
+
+    # Clear all remarks first, then set matched ones
+    for pi in purchase_items:
+        entries = matched_entries.get(pi.id, [])
+        if entries:
+            entries.sort(key=lambda x: x[0])
+            parts = []
+            for dt, qty in entries:
+                qty_str = str(int(qty)) if qty == int(qty) else str(qty)
+                parts.append(f'{dt.month}/{dt.day}送{qty_str}')
+            pi.remarks = '，'.join(parts)
+        else:
+            pi.remarks = ''
+
+    return problems
+
+
 
 
 @bp.route('/api/create', methods=['POST'])
@@ -381,7 +479,7 @@ def api_update_item(item_id):
     """Update a purchase item."""
     item = PurchaseItem.query.get_or_404(item_id)
     data = request.get_json()
-    for field in ['product_code', 'product_name', 'specification', 'remarks']:
+    for field in ['product_code', 'product_name', 'remarks']:
         if field in data:
             setattr(item, field, (data[field] or '').strip())
     if 'unit' in data:
@@ -399,8 +497,19 @@ def api_update_item(item_id):
             except (ValueError, TypeError):
                 pass
 
-    # Recalculate order total
+    # Update order-level fields (po_date, po_no)
     order = item.order
+    if 'po_date' in data and data['po_date']:
+        try:
+            order.po_date = datetime.strptime(data['po_date'], '%Y-%m-%d').date()
+        except (ValueError, TypeError):
+            pass
+    if 'po_no' in data and data['po_no']:
+        new_po_no = data['po_no'].strip()
+        if new_po_no != order.po_no:
+            order.po_no = new_po_no
+
+    # Recalculate order total
     db.session.flush()
     order.total_amount = sum(float(i.amount or 0) for i in order.items.all())
     db.session.commit()
@@ -425,6 +534,16 @@ def api_delete_item(item_id):
     return jsonify({'success': True})
 
 
+@bp.route('/api/clear-all', methods=['POST'])
+def api_clear_all():
+    """Delete all purchase orders and items."""
+    count = PurchaseOrder.query.count()
+    PurchaseItem.query.delete()
+    PurchaseOrder.query.delete()
+    db.session.commit()
+    return jsonify({'success': True, 'deleted': count})
+
+
 @bp.route('/api/order/<int:order_id>', methods=['DELETE'])
 def api_delete_order(order_id):
     """Delete an entire purchase order."""
@@ -438,7 +557,7 @@ def api_delete_order(order_id):
 def update_item(item_id):
     item = PurchaseItem.query.get_or_404(item_id)
     data = request.get_json()
-    for field in ['product_code', 'product_name', 'specification', 'quantity', 'unit', 'unit_price', 'amount', 'remarks']:
+    for field in ['product_code', 'product_name', 'quantity', 'unit', 'unit_price', 'amount', 'remarks']:
         if field in data:
             setattr(item, field, data[field])
     db.session.commit()

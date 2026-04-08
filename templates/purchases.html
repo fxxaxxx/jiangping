@@ -2,7 +2,7 @@
 {% block title %}采购管理 - 采购管理系统{% endblock %}
 
 {% block content %}
-<div class="d-flex justify-content-between align-items-center mb-3">
+<div class="d-flex justify-content-between align-items-center mb-2">
     <h2 class="mb-0"><i class="bi bi-cart me-2"></i>采购管理</h2>
     <div>
         <button class="btn btn-warning me-2" id="btn-add-order">
@@ -12,47 +12,41 @@
             <i class="bi bi-upload me-1"></i>导入 Excel
         </button>
         <a href="{{ url_for('export.export_excel') }}?{{ request.query_string.decode() }}"
-           id="btn-export" class="btn btn-success">
+           id="btn-export" class="btn btn-success me-2">
             <i class="bi bi-file-earmark-excel me-1"></i>导出 Excel
         </a>
+        <button class="btn btn-danger" id="btn-clear-all">
+            <i class="bi bi-trash me-1"></i>一键清理
+        </button>
     </div>
+</div>
+
+<!-- Supplier tabs -->
+<div class="mb-3 d-flex flex-wrap gap-2" id="supplier-tabs">
+    <button class="btn btn-sm btn-primary supplier-tab active" data-id="">全部</button>
+    {% for s in suppliers %}
+    <button class="btn btn-sm btn-outline-primary supplier-tab" data-id="{{ s.id }}">{{ s.short_name or s.name }}</button>
+    {% endfor %}
 </div>
 
 <!-- Filter card -->
 <div class="card mb-3">
     <div class="card-body">
         <div class="row g-2 align-items-end">
-            <div class="col-md-2">
-                <label class="form-label mb-1">年份</label>
-                <select id="filter-year" class="form-select form-select-sm">
-                    <option value="">全部年份</option>
-                    {% for y in years %}
-                    <option value="{{ y }}">{{ y }}</option>
-                    {% endfor %}
-                </select>
-            </div>
-            <div class="col-md-2">
-                <label class="form-label mb-1">供应商</label>
-                <select id="filter-supplier" class="form-select form-select-sm">
-                    <option value="">全部供应商</option>
-                    {% for s in suppliers %}
-                    <option value="{{ s.id }}">{{ s.short_name or s.name }}</option>
-                    {% endfor %}
-                </select>
-            </div>
-            <div class="col-md-2">
+            <input type="hidden" id="filter-supplier" value="">
+            <div class="col-md-3">
                 <label class="form-label mb-1">日期从</label>
                 <input type="date" id="filter-date-from" class="form-control form-control-sm">
             </div>
-            <div class="col-md-2">
+            <div class="col-md-3">
                 <label class="form-label mb-1">日期至</label>
                 <input type="date" id="filter-date-to" class="form-control form-control-sm">
             </div>
-            <div class="col-md-2">
+            <div class="col-md-3">
                 <label class="form-label mb-1">采购单号</label>
                 <input type="text" id="filter-po-no" class="form-control form-control-sm" placeholder="输入单号搜索...">
             </div>
-            <div class="col-md-2">
+            <div class="col-md-3">
                 <button id="btn-query" class="btn btn-primary btn-sm w-100">
                     <i class="bi bi-search me-1"></i>查询
                 </button>
@@ -63,22 +57,22 @@
 
 <!-- DataTable -->
 <div class="card">
-    <div class="card-body p-0 table-scroll-wrapper">
-        <table id="purchases-table" class="table table-bordered table-hover mb-0" style="font-size: 0.85rem;">
+    <div class="card-body p-0">
+        <table id="purchases-table" class="table table-bordered table-hover mb-0" style="font-size: 0.8rem;">
             <thead class="table-dark">
                 <tr>
-                    <th>日期</th>
-                    <th>采购单号</th>
-                    <th>货号</th>
-                    <th>货品名称</th>
-                    <th>数量</th>
-                    <th>单位RMB</th>
-                    <th>单价RMB</th>
-                    <th>金额RMB</th>
-                    <th>交货期</th>
-                    <th>备注</th>
-                    <th>欠数</th>
-                    <th>操作</th>
+                    <th style="width:6%">日期</th>
+                    <th style="width:10%">采购单号</th>
+                    <th style="width:6%">货号</th>
+                    <th style="width:18%">货品名称</th>
+                    <th style="width:5%">数量</th>
+                    <th style="width:4%">单位</th>
+                    <th style="width:5%">单价</th>
+                    <th style="width:7%">金额</th>
+                    <th style="width:6%">交货期</th>
+                    <th style="width:18%">备注</th>
+                    <th style="width:5%">欠数</th>
+                    <th style="width:5%">操作</th>
                 </tr>
             </thead>
             <tbody></tbody>
@@ -96,7 +90,7 @@
             </div>
             <form action="{{ url_for('purchase.import_excel') }}" method="POST" enctype="multipart/form-data">
                 <div class="modal-body">
-                    <p class="text-muted small">支持导入按供应商分sheet的采购Excel文件（.xls/.xlsx），每个sheet名为供应商简称，表头格式：PO期、PO.NO、货号、货品名称、数量、单位RMB、单价RMB、金额RMB、交货期、备注</p>
+                    <p class="text-muted small">支持导入按供应商分sheet的采购Excel文件（.xls/.xlsx），每个sheet名为供应商简称，表头格式：日期、PO.NO、货号、货品名称、数量、单位RMB、单价RMB、金额RMB、交货期、备注</p>
                     <div class="mb-3">
                         <label class="form-label">选择 Excel 文件</label>
                         <input type="file" name="file" class="form-control" accept=".xls,.xlsx" required>
@@ -183,7 +177,16 @@
             </div>
             <div class="modal-body">
                 <input type="hidden" id="edit-item-id">
+                <input type="hidden" id="edit-order-id">
                 <div class="row g-3">
+                    <div class="col-md-6">
+                        <label class="form-label">日期</label>
+                        <input type="date" id="edit-po-date" class="form-control">
+                    </div>
+                    <div class="col-md-6">
+                        <label class="form-label">采购单号</label>
+                        <input type="text" id="edit-po-no" class="form-control">
+                    </div>
                     <div class="col-md-6">
                         <label class="form-label">货号</label>
                         <input type="text" id="edit-product-code" class="form-control">
@@ -231,7 +234,7 @@ var table;
 
 function getFilterParams() {
     return {
-        year:        $('#filter-year').val(),
+        year:        '',
         supplier_id: $('#filter-supplier').val(),
         date_from:   $('#filter-date-from').val(),
         date_to:     $('#filter-date-to').val(),
@@ -320,6 +323,7 @@ $(document).ready(function () {
             }
         ],
         language: { url: 'https://cdn.datatables.net/plug-ins/1.13.8/i18n/zh.json' },
+        deferRender: true,
         ordering: false,
         pageLength: 50,
         createdRow: function (row, data) {
@@ -329,8 +333,22 @@ $(document).ready(function () {
         }
     });
 
+    // Supplier tabs
+    $('#supplier-tabs').on('click', '.supplier-tab', function () {
+        $('#supplier-tabs .supplier-tab').removeClass('active btn-primary').addClass('btn-outline-primary');
+        $(this).removeClass('btn-outline-primary').addClass('active btn-primary');
+        $('#filter-supplier').val($(this).data('id'));
+        var qs = buildQueryString(getFilterParams());
+        $('#btn-export').attr('href', '/export/excel' + (qs ? '?' + qs : ''));
+        table.ajax.reload();
+    });
+
     // Query
     $('#btn-query').on('click', function () {
+        // Sync supplier tabs with dropdown
+        var sid = $('#filter-supplier').val();
+        $('#supplier-tabs .supplier-tab').removeClass('active btn-primary').addClass('btn-outline-primary');
+        $('#supplier-tabs .supplier-tab[data-id="' + sid + '"]').removeClass('btn-outline-primary').addClass('active btn-primary');
         var qs = buildQueryString(getFilterParams());
         $('#btn-export').attr('href', '/export/excel' + (qs ? '?' + qs : ''));
         table.ajax.reload();
@@ -418,6 +436,9 @@ $(document).ready(function () {
     $('#purchases-table').on('click', '.btn-edit', function () {
         var data = table.row($(this).closest('tr')).data();
         $('#edit-item-id').val(data.item_id);
+        $('#edit-order-id').val(data.order_id);
+        $('#edit-po-date').val(data.po_date_raw || '');
+        $('#edit-po-no').val(data.po_no);
         $('#edit-product-code').val(data.product_code);
         $('#edit-product-name').val(data.product_name);
         $('#edit-quantity').val(data.quantity);
@@ -446,6 +467,9 @@ $(document).ready(function () {
             type: 'PUT',
             contentType: 'application/json',
             data: JSON.stringify({
+                order_id: $('#edit-order-id').val(),
+                po_date: $('#edit-po-date').val(),
+                po_no: $('#edit-po-no').val().trim(),
                 product_code: $('#edit-product-code').val().trim(),
                 product_name: name,
                 quantity: parseInt($('#edit-quantity').val()) || 0,
@@ -468,6 +492,23 @@ $(document).ready(function () {
     });
 
     // ========== DELETE ==========
+    // Clear all purchase data
+    $('#btn-clear-all').on('click', function () {
+        if (!confirm('确定清理所有采购数据？此操作不可恢复！')) return;
+        if (!confirm('再次确认：将删除所有采购单和明细，确定继续？')) return;
+        $.ajax({
+            url: '/purchases/api/clear-all',
+            type: 'POST',
+            success: function (res) {
+                if (res.success) {
+                    alert('已清理 ' + res.deleted + ' 条采购单');
+                    table.ajax.reload();
+                }
+            },
+            error: function () { alert('请求失败'); }
+        });
+    });
+
     $('#purchases-table').on('click', '.btn-del', function () {
         var data = table.row($(this).closest('tr')).data();
         if (!confirm('确定删除该明细？\n' + data.product_name)) return;
